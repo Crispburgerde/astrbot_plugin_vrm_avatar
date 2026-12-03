@@ -161,4 +161,3 @@ def parse_tagged_text(text: str) -> list[Performance] | None:
         logger.warning("[Performance] no performable text parsed from output")
         return None
     return [Performance(text=t, emotion=e) for e, t in segments]
-    return [Performance(text=t, emotion=e) for e, t in segments]

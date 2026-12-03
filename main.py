@@ -1,14 +1,23 @@
+import time
 from pathlib import Path
 from typing import override
+
+# NOTE: JsonValue is imported from pydantic (not typing) for Python 3.10+
+# compatibility — typing.JsonValue only exists since 3.13.
+from pydantic import JsonValue, ValidationError
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, register
 from astrbot.core.message.components import Plain
+from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.message_session import MessageSession
+from astrbot.core.platform.message_type import MessageType
 from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
+from .interaction_event import VRMAvatarInteractionEvent
 from .messages import (
     SetIdleMessage,
     build_performance_message,
@@ -23,6 +32,7 @@ from .prompts import (
     build_idle_prompt,
 )
 from .websocket_server import WebSocketServer
+from .wire_types import PART_LABELS, InteractionMessage
 
 PLUGIN_NAME = "astrbot_plugin_vrm_avatar"
 
@@ -30,6 +40,50 @@ PLUGIN_NAME = "astrbot_plugin_vrm_avatar"
 # tool until the reply's performance is ready to be pushed (see
 # ``VRMAvatarPlugin.on_decorating_result``).
 _PENDING_IDLE_KEY = "vrm_avatar_pending_idle"
+
+# An accepted interaction locks ALL further interactions until the reply's
+# ``performance`` broadcast clears the lock, mirroring the client-side rule.
+# If no reply ever lands (pipeline error, no performable dialogue), the lock
+# times out after this many seconds so the avatar never becomes permanently
+# unresponsive; a WebSocket reconnect also resets it.
+_INTERACTION_LOCK_TIMEOUT = 60.0
+
+# Code-side last-resort wording per gesture, used only when the
+# ``interaction.texts`` config table has no row for a (part, gesture)
+# cell — a user-edited config that deleted a row, or a part newly added
+# to ``InteractionPart`` before the saved config grew the matching key.
+# ``{part}`` is substituted from ``PART_LABELS``. Keeping this here (not
+# in the config schema) means every cell in the schema is a complete,
+# literal sentence, yet a missing cell can never silently drop an
+# interaction.
+_DEFAULT_INTERACTION_TEXT: dict[str, str] = {
+    "tap": "用户轻轻碰了碰你的{part}",
+    "stroke": "用户抚摸了你的{part}",
+    "pull": "用户拽了拽你的{part}",
+}
+
+
+def _parse_bound_session(raw: object) -> MessageSession:
+    """Parse the configured interaction session into a MessageSession.
+
+    Accepts a full UMO (``platform:MessageType:session_id``). Values
+    without the UMO shape — e.g. a legacy bare session id such as
+    ``vrm_avatar`` or ``webchat!astrbot!<uuid>`` — fall back to a
+    webchat friend session, matching the historical behavior.
+
+    Args:
+        raw: The ``interaction.session`` config value.
+
+    Returns:
+        The parsed bound session.
+    """
+    text = str(raw or "").strip()
+    if text:
+        try:
+            return MessageSession.from_str(text)
+        except (ValueError, TypeError):
+            pass
+    return MessageSession("webchat", MessageType.FRIEND_MESSAGE, text or "vrm_avatar")
 
 
 def _derive_idle_names(animations: list[object]) -> list[str]:
@@ -61,7 +115,7 @@ def _derive_idle_names(animations: list[object]) -> list[str]:
     "astrbot_plugin_vrm_avatar",
     "Dadaburger",
     "为AstrBot提供一个VRM虚拟形象的插件",
-    "v1.0.0",
+    "v1.0.1",
 )
 class VRMAvatarPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
@@ -76,7 +130,14 @@ class VRMAvatarPlugin(Star):
             # with browser caching, instead of pushing base64 over the socket.
             file_root=Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME,
             http_port=config.get("http_port", 8766),
+            on_message=self._on_client_message,
         )
+        # Monotonic timestamp of the interaction that currently holds the
+        # global lock (None = unlocked). While locked, every incoming
+        # interaction is dropped until the reply's performance broadcast,
+        # the timeout, or a client reconnect releases it — mirroring the
+        # client-side rule of one in-flight interaction at a time.
+        self._interaction_locked_at: float | None = None
 
     @override
     async def initialize(self):
@@ -153,6 +214,25 @@ class VRMAvatarPlugin(Star):
                     text += comp.text
         text = text.strip()
 
+        # Interaction events are synthetic: their platform ``send`` is a
+        # no-op, so without this forward the reply text would only reach
+        # the avatar client. Forward the raw reply to the session bound
+        # in ``interaction.session`` so users chatting there also see
+        # what the avatar said. Normal chat replies are skipped: their
+        # platform already delivers the result chain itself. Whether the
+        # forward is real-time depends on the platform (persistent
+        # connections: yes; webchat: only during an active stream,
+        # otherwise persisted to message history).
+        if text and isinstance(event, VRMAvatarInteractionEvent):
+            try:
+                await self.context.send_message(
+                    str(event.session), MessageChain(chain=[Plain(text)])
+                )
+            except Exception as e:
+                logger.warning(
+                    f"[Interaction] failed to forward reply to bound session: {e}"
+                )
+
         if not text and not pending_idle:
             return
         if self.ws_server.client_count == 0:
@@ -162,20 +242,6 @@ class VRMAvatarPlugin(Star):
                 )
             return
 
-        performances: list[Performance] = []
-        if text:
-            performances = await self._direct_performances(event, text)
-
-        message_data = None
-        if performances:
-            message_data = await build_performance_message(
-                self.context,
-                self.config.get("tts_provider_id", ""),
-                performances,
-                self.config.get("forced_alignment", {}),
-                self.config.get("tts_strip_emotion_tags", False),
-            )
-
         if pending_idle:
             try:
                 await self.ws_server.send_message(SetIdleMessage(name=pending_idle))
@@ -184,15 +250,48 @@ class VRMAvatarPlugin(Star):
             else:
                 logger.info(f"[Performance] idle: {pending_idle}")
 
-        if message_data is not None:
-            try:
-                await self.ws_server.send_message(message_data)
-            except Exception as e:
-                logger.warning(f"[Failed to send performance data]: {e}")
+        if text:
+            await self._perform_and_send(event.message_str or "", text)
+
+    async def _perform_and_send(self, user_message: str, text: str) -> None:
+        """Direct a raw reply into performances and push them to clients.
+
+        Shared by the chat-reply path (``on_decorating_result``) and the
+        interaction path (``_on_client_message`` dispatches a pipeline
+        event whose reply lands back in ``on_decorating_result``): the
+        text goes
+        through the director model for emotion tagging, then through the
+        TTS + alignment pipeline, and the resulting performance message is
+        broadcast to every connected avatar client.
+
+        Args:
+            user_message: The triggering user-side text, used only as
+                scene context for the director; may be empty.
+            text: The raw reply text to perform.
+        """
+        performances = await self._direct_performances(user_message, text)
+        if not performances:
+            return
+        message_data = await build_performance_message(
+            self.context,
+            self.config.get("tts_provider_id", ""),
+            performances,
+            self.config.get("forced_alignment", {}),
+            self.config.get("tts_strip_emotion_tags", False),
+        )
+        try:
+            await self.ws_server.send_message(message_data)
+        except Exception as e:
+            logger.warning(f"[Failed to send performance data]: {e}")
+            return
+        # The reply landed: any in-flight interaction can be considered
+        # answered, so release the interaction lock (the client resumes
+        # sending interactions on receiving this same broadcast).
+        self._interaction_locked_at = None
 
     async def _direct_performances(
         self,
-        event: AstrMessageEvent,
+        user_message: str,
         text: str,
     ) -> list[Performance]:
         """Insert emotion tags into a raw reply via the configured director
@@ -209,9 +308,9 @@ class VRMAvatarPlugin(Star):
         still speaks the entire reply.
 
         Args:
-            event: The message event, used to resolve the director
-                provider and the triggering user message.
-            text: The raw reply text collected from the result chain.
+            user_message: The triggering user-side text, used only as
+                scene context; may be empty.
+            text: The raw reply text to orchestrate.
 
         Returns:
             The ordered list of performances, or an empty list when the
@@ -228,7 +327,7 @@ class VRMAvatarPlugin(Star):
         else:
             try:
                 resp = await provider.text_chat(
-                    prompt=build_director_user_prompt(event.message_str or "", text),
+                    prompt=build_director_user_prompt(user_message, text),
                     system_prompt=build_director_prompt(),
                 )
             except Exception as e:
@@ -244,8 +343,95 @@ class VRMAvatarPlugin(Star):
         # Fallback: the whole reply becomes a single dialogue beat.
         return [Performance(text=text.strip())]
 
+    async def _on_client_message(self, payload: dict[str, JsonValue]) -> None:
+        """Handle messages sent by avatar clients over the WebSocket.
+
+        Currently only ``interaction`` events (the user interacted with
+        the avatar's body) are understood; other types are logged at
+        debug level and ignored so future client-to-server messages do
+        not spam the log. The client sends only the (gesture, part)
+        tuple; the description text is composed from the
+        ``interaction.texts`` config table, and the LLM reaction runs in
+        the pipeline without blocking this receive loop. At most one
+        interaction is in flight at a time: further events are dropped
+        until the reply's performance broadcast (or timeout/reconnect)
+        releases the lock.
+
+        Args:
+            payload: The parsed JSON object received from a client.
+        """
+        if payload.get("type") != "interaction":
+            logger.debug(
+                f"[Interaction] ignored client message: {payload.get('type')!r}"
+            )
+            return
+        try:
+            message = InteractionMessage.model_validate(payload)
+        except ValidationError as e:
+            logger.warning(f"[Interaction] invalid payload: {e}")
+            return
+        if not self.config.get("interaction", {}).get("enabled", True):
+            return
+
+        # The client reports only the (gesture, part) tuple; the
+        # human-readable description is composed here from the
+        # ``interaction.texts`` config table (part → gesture → complete
+        # literal sentence; a missing cell falls back to the hardcoded
+        # per-gesture template with ``{part}`` substituted), so
+        # interaction wording is backend-configurable and a reword never
+        # needs a frontend rebuild.
+        part = message.part
+        rows = self.config.get("interaction", {}).get("texts", {}).get(part, {})
+        text = (
+            (rows.get(message.gesture) or _DEFAULT_INTERACTION_TEXT[message.gesture])
+            .replace("{part}", PART_LABELS[part])
+            .strip()
+        )
+        if not text or len(text) > 100:
+            logger.warning(
+                f"[Interaction] rejected composed text (empty or over 100 chars): {text!r}"
+            )
+            return
+
+        # One in-flight interaction at a time, mirroring the client: while
+        # an interaction awaits its performance reply, any further
+        # interaction from any part is dropped. The lock is released by
+        # the performance broadcast (in ``_perform_and_send``), by the
+        # timeout below when no reply ever lands, or on reconnect.
+        now = time.monotonic()
+        if (
+            self._interaction_locked_at is not None
+            and now - self._interaction_locked_at < _INTERACTION_LOCK_TIMEOUT
+        ):
+            logger.debug("[Interaction] throttled: awaiting performance reply")
+            return
+        self._interaction_locked_at = now
+
+        logger.info(f"[Interaction] gesture={message.gesture} part={part} text={text}")
+        # The interaction becomes a regular pipeline event: full persona,
+        # conversation history, tools, and other plugins' LLM injections
+        # apply, and the reply's performance is pushed by the plugin's own
+        # on_decorating_result hook — exactly like a chat reply. The
+        # fixed "[互动]" modality prefix is appended here (not by the
+        # client) so it survives as an invariant even if frontend phrasing
+        # drifts, and leaves room for a symmetric "[聊天]" marker when a
+        # client text-input feature arrives.
+        event = VRMAvatarInteractionEvent(
+            text=f"[互动] {text}",
+            session=_parse_bound_session(
+                self.config.get("interaction", {}).get("session", "vrm_avatar")
+            ),
+        )
+        self.context.get_event_queue().put_nowait(event)
+
     async def _on_client_connected(self) -> None:
-        """Push the VRM model, background, and animations on client connect."""
+        """Push the VRM model, background, and animations on client connect.
+
+        A (re)connection also releases the interaction lock: the client
+        resets its in-flight interaction state on reconnect, so the server
+        mirrors that to stay in step.
+        """
+        self._interaction_locked_at = None
         character_message = await build_update_character_message(
             self.config.get("vrm_file", []), PLUGIN_NAME
         )

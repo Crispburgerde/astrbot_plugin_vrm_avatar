@@ -37,6 +37,182 @@
         "hint": "开启后在调用 TTS 时从台词中移除 [情绪] 标签，避免不支持标签的模型把标签念出来或合成失败。无论开关如何，发给客户端的表演消息不受影响。",
         "default": false
     },
+    "interaction": {
+        "description": "身体部位互动",
+        "type": "object",
+        "hint": "客户端点击角色身体部位触发的即兴反应设置。互动作为一条普通用户消息进入对话管线，由对话模型生成台词并表演，反应方式由人格设定决定。收到互动消息后，在发送表演回复前，任何后续互动都会被忽略。",
+        "items": {
+            "enabled": {
+                "description": "启用身体部位互动",
+                "type": "bool",
+                "hint": "关闭后，客户端发送的互动消息会被服务端忽略。",
+                "default": true
+            },
+            "session": {
+                "description": "绑定会话",
+                "type": "string",
+                "hint": "互动消息挂靠的会话，填完整 UMO。互动会像普通消息一样进入该会话的对话历史，回复文字也会转发到该会话对应的平台；转发是否实时取决于平台能力。",
+                "default": ""
+            },
+            "texts": {
+                "description": "互动文案表",
+                "type": "object",
+                "hint": "部位 → 手势 → 完整描述文本。客户端上报（手势, 部位）元组后查询这里的文本。每格都是一个完整句子，无需兜底行；某格缺失或为空时，代码会用该手势的内置默认文案（{part} 替换为部位名）兜底，互动不会静默失效。",
+                "items": {
+                    "hair": {
+                        "description": "头发",
+                        "type": "object",
+                        "hint": "头发在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户挠了挠你的头发"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的头发"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户拽了拽你的头发"}
+                        }
+                    },
+                    "face": {
+                        "description": "脸",
+                        "type": "object",
+                        "hint": "脸在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户戳了戳你的脸"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的脸颊"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户捏了捏你的脸"}
+                        }
+                    },
+                    "neck": {
+                        "description": "脖颈",
+                        "type": "object",
+                        "hint": "脖颈在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户轻轻点了点你的脖颈"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的脖颈"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户把手环在你颈后搂了过去"}
+                        }
+                    },
+                    "chest": {
+                        "description": "胸口",
+                        "type": "object",
+                        "hint": "胸口在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户戳了戳你的胸部"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的胸部"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户揉搓你的胸部"}
+                        }
+                    },
+                    "belly": {
+                        "description": "肚子",
+                        "type": "object",
+                        "hint": "肚子在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户戳了戳你的腰肢"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的腰肢"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户搂住你的腰肢"}
+                        }
+                    },
+                    "hips": {
+                        "description": "骨盆",
+                        "type": "object",
+                        "hint": "骨盆在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户拍了拍你的屁股"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的屁股"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户抱住了你的屁股"}
+                        }
+                    },
+                    "arm_l": {
+                        "description": "左臂",
+                        "type": "object",
+                        "hint": "左臂在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户拍了拍你的左臂"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的左臂"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户拉了拉你的左臂"}
+                        }
+                    },
+                    "arm_r": {
+                        "description": "右臂",
+                        "type": "object",
+                        "hint": "右臂在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户拍了拍你的右臂"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的右臂"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户拉了拉你的右臂"}
+                        }
+                    },
+                    "hand_l": {
+                        "description": "左手",
+                        "type": "object",
+                        "hint": "左手在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户戳了戳你的左手"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的左掌"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户牵起你的左手"}
+                        }
+                    },
+                    "hand_r": {
+                        "description": "右手",
+                        "type": "object",
+                        "hint": "右手在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户戳了戳你的右手"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的手掌"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户牵起你的右手"}
+                        }
+                    },
+                    "leg_l": {
+                        "description": "左腿",
+                        "type": "object",
+                        "hint": "左腿在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户拍了拍你的左腿"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的左腿"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户拉住你的左腿"}
+                        }
+                    },
+                    "leg_r": {
+                        "description": "右腿",
+                        "type": "object",
+                        "hint": "右腿在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户拍了拍你的右腿"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的右腿"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户拉住你的右腿"}
+                        }
+                    },
+                    "foot_l": {
+                        "description": "左脚",
+                        "type": "object",
+                        "hint": "左脚在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户点了点你的左脚"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户揉了揉你的左脚"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户捏了捏你的左脚"}
+                        }
+                    },
+                    "foot_r": {
+                        "description": "右脚",
+                        "type": "object",
+                        "hint": "右脚在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户点了点你的右脚"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户揉了揉你的右脚"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户捏了捏你的右脚"}
+                        }
+                    },
+                    "body": {
+                        "description": "身体",
+                        "type": "object",
+                        "hint": "身体（未分类命中）在各手势下的描述文本。",
+                        "items": {
+                            "tap": {"description": "轻触", "type": "string", "default": "用户轻轻碰了碰你的身体"},
+                            "stroke": {"description": "抚摸", "type": "string", "default": "用户抚摸了你的身体"},
+                            "pull": {"description": "拉拽", "type": "string", "default": "用户拽了拽你的身体"}
+                        }
+                    }
+                }
+            }
+        }
+    },
     "vrm_file": {
         "description": "VRM 模型文件",
         "type": "file",
