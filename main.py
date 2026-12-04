@@ -66,10 +66,12 @@ _DEFAULT_INTERACTION_TEXT: dict[str, str] = {
 def _parse_bound_session(raw: object) -> MessageSession:
     """Parse the configured interaction session into a MessageSession.
 
-    Accepts a full UMO (``platform:MessageType:session_id``). Values
-    without the UMO shape — e.g. a legacy bare session id such as
-    ``vrm_avatar`` or ``webchat!astrbot!<uuid>`` — fall back to a
-    webchat friend session, matching the historical behavior.
+    Only a full UMO (``platform:MessageType:session_id``) is accepted.
+    Empty or malformed values (including legacy bare session ids such as
+    ``vrm_avatar`` or ``webchat!astrbot!<uuid>``) fall back to a fixed
+    default webchat friend session used solely as the
+    conversation-history anchor; its reply-text forward lands in that
+    session's persisted history, which no page reads.
 
     Args:
         raw: The ``interaction.session`` config value.
@@ -83,7 +85,7 @@ def _parse_bound_session(raw: object) -> MessageSession:
             return MessageSession.from_str(text)
         except (ValueError, TypeError):
             pass
-    return MessageSession("webchat", MessageType.FRIEND_MESSAGE, text or "vrm_avatar")
+    return MessageSession("webchat", MessageType.FRIEND_MESSAGE, "vrm_avatar")
 
 
 def _derive_idle_names(animations: list[object]) -> list[str]:
@@ -419,7 +421,7 @@ class VRMAvatarPlugin(Star):
         event = VRMAvatarInteractionEvent(
             text=f"[互动] {text}",
             session=_parse_bound_session(
-                self.config.get("interaction", {}).get("session", "vrm_avatar")
+                self.config.get("interaction", {}).get("session", "")
             ),
         )
         self.context.get_event_queue().put_nowait(event)
