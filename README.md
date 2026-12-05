@@ -95,6 +95,9 @@ VRM 模型、背景图与 VRMA 动画等大文件通过 HTTP 分发，WebSocket 
 | `ws_host` | 字符串 | WebSocket 与文件服务监听地址（`0.0.0.0` 所有网卡 / `127.0.0.1` 仅本机） |
 | `ws_port` | 整数 | WebSocket 端口（默认 8765） |
 | `http_port` | 整数 | 文件服务端口（默认 8766；修改 `ws_port` 时请一并调整） |
+| `vrm_file` | 文件 | VRM 模型文件（`.vrm`），客户端连接后自动推送 |
+| `background_file` | 文件 | 背景图片文件（`.png` / `.jpg` / `.jpeg` / `.webp`） |
+| `vrma_animations` | 模板列表 | VRMA 动画配置，每项包含动画名与 VRMA 文件。第一个 `layer=idle` 的动画作为前端默认待机动作（若未配置 idle 层动画，则使用名为 `idle` 的动画），其余 idle 动画可通过 `set_idle` 工具切换 |
 | `director_provider_id` | 字符串 | 导演模型提供商 ID（建议选用轻量小模型），在主 LLM 生成原始回复后在原文中内联插入 `[情绪]` 标记（拆分由解析器按标记边界完成，强度为固定值 1）；留空则回退为整段回复作为单个 neutral 表演 |
 | `tts_provider_id` | 字符串 | 用于语音合成的 TTS 提供商 ID，需提前在 AstrBot 中配置对应的 TTS Provider（推荐 Fish Audio，可识别文本前的 `[emotion]` 情绪标签） |
 | `forced_alignment` | 对象 | 强制对齐（FA）服务配置：将整段 TTS 音频与台词文本对齐，得到每个分段的时间窗口，供前端在完整音频内按分段切换情绪。目前仅支持 [audio.cpp](https://github.com/0xShug0/audio.cpp) 项目的对齐接口；关闭开关或服务不可用时降级为按字数估计 |
@@ -102,9 +105,6 @@ VRM 模型、背景图与 VRMA 动画等大文件通过 HTTP 分发，WebSocket 
 | `forced_alignment.api_url` | 字符串 | 对齐服务接口的完整 URL（含路径），如 `http://127.0.0.1:8080/v1/audio/alignments` |
 | `forced_alignment.model` | 字符串 | 请求中的 `model` 表单字段，需与服务端已加载的对齐模型名一致 |
 | `forced_alignment.language` | 字符串 | 对齐语言，可选 `zh`/`yue`/`en`/`de`/`es`/`fr`/`it`/`pt`/`ru`/`ko`/`ja`，需与 TTS 实际播报语言一致 |
-| `vrm_file` | 文件 | VRM 模型文件（`.vrm`），客户端连接后自动推送 |
-| `background_file` | 文件 | 背景图片文件（`.png` / `.jpg` / `.jpeg` / `.webp`） |
-| `vrma_animations` | 模板列表 | VRMA 动画配置，每项包含动画名与 VRMA 文件。第一个 `layer=idle` 的动画作为前端默认待机动作（若未配置 idle 层动画，则使用名为 `idle` 的动画），其余 idle 动画可通过 `set_idle` 工具切换 |
 
 ## 依赖
 

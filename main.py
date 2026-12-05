@@ -1,6 +1,6 @@
 import time
 from pathlib import Path
-from typing import override
+from typing import Literal, override
 
 # NOTE: JsonValue is imported from pydantic (not typing) for Python 3.10+
 # compatibility — typing.JsonValue only exists since 3.13.
@@ -32,7 +32,7 @@ from .prompts import (
     build_idle_prompt,
 )
 from .websocket_server import WebSocketServer
-from .wire_types import PART_LABELS, InteractionMessage
+from .wire_types import PART_LABELS, InteractionMessage, InteractionRejectedMessage
 
 PLUGIN_NAME = "astrbot_plugin_vrm_avatar"
 
@@ -357,7 +357,11 @@ class VRMAvatarPlugin(Star):
         the pipeline without blocking this receive loop. At most one
         interaction is in flight at a time: further events are dropped
         until the reply's performance broadcast (or timeout/reconnect)
-        releases the lock.
+        releases the lock. Refusals that happen before the lock is
+        taken (switch off, invalid payload, empty composed text) are
+        answered with an ``interaction_rejected`` broadcast so the
+        client releases its waiting state immediately instead of
+        sitting out the fallback timeout.
 
         Args:
             payload: The parsed JSON object received from a client.
@@ -367,12 +371,16 @@ class VRMAvatarPlugin(Star):
                 f"[Interaction] ignored client message: {payload.get('type')!r}"
             )
             return
+        client_id = payload.get("client_id")
+        client_id = client_id if isinstance(client_id, str) else None
         try:
             message = InteractionMessage.model_validate(payload)
         except ValidationError as e:
             logger.warning(f"[Interaction] invalid payload: {e}")
+            await self._reject_interaction("invalid", client_id)
             return
         if not self.config.get("interaction", {}).get("enabled", True):
+            await self._reject_interaction("disabled", client_id)
             return
 
         # The client reports only the (gesture, part) tuple; the
@@ -389,10 +397,12 @@ class VRMAvatarPlugin(Star):
             .replace("{part}", PART_LABELS[part])
             .strip()
         )
-        if not text or len(text) > 100:
+        if not text:
             logger.warning(
-                f"[Interaction] rejected composed text (empty or over 100 chars): {text!r}"
+                f"[Interaction] rejected composed text (empty after strip): "
+                f"{message.gesture}/{part}"
             )
+            await self._reject_interaction("invalid", client_id)
             return
 
         # One in-flight interaction at a time, mirroring the client: while
@@ -425,6 +435,28 @@ class VRMAvatarPlugin(Star):
             ),
         )
         self.context.get_event_queue().put_nowait(event)
+
+    async def _reject_interaction(
+        self, reason: Literal["disabled", "invalid"], client_id: str | None
+    ) -> None:
+        """Answer a refused interaction with an ``interaction_rejected`` broadcast.
+
+        Without this reply the client would keep its in-flight waiting
+        state until the ~60s fallback timeout, making the avatar look
+        dead to interactions. A send failure is only logged: the client
+        still has the timeout as a fallback, so the chain is not broken.
+
+        Args:
+            reason: Why the interaction was refused.
+            client_id: The refused interaction's optional client id, echoed
+                when the payload carried one.
+        """
+        try:
+            await self.ws_server.send_message(
+                InteractionRejectedMessage(reason=reason, client_id=client_id)
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[Interaction] failed to send rejection: {e}")
 
     async def _on_client_connected(self) -> None:
         """Push the VRM model, background, and animations on client connect.
