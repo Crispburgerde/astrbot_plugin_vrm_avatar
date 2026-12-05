@@ -51,7 +51,7 @@
 ### 3.2 大文件分发（HTTP）
 
 - **FR-5** VRM 模型、背景图片、VRMA 动画等大文件一律不在 WebSocket 消息中传输数据本体，仅携带由插件 HTTP 文件服务提供的下载 URL；前端按 URL 拉取。
-- **FR-6** 文件服务要求：`GET /files/<相对路径>` 返回文件本体；允许任意来源跨域访问（CORS 全开，含预检请求支持）；流式读取文件（分块写回，不整体载入内存）；依据文件大小与修改时间生成 ETag，支持 `If-None-Match` 协商缓存返回 304，页面刷新不重复下载未变化的文件；路径解析必须阻止越权访问（目录穿越防护）；响应统一携带 `Cache-Control: no-cache` 与 `Connection: close`。
+- **FR-6** 文件服务要求：`GET /files/<相对路径>` 返回文件本体；允许任意来源跨域访问（CORS 全开，含预检请求支持）；流式读取文件（分块写回，不整体载入内存）；依据文件大小与修改时间生成 ETag，支持 `If-None-Match` 协商缓存返回 304，页面刷新不重复下载未变化的文件；文件响应（200 与 304）同时携带 `Last-Modified` 头（取文件修改时间），并通过 `Access-Control-Expose-Headers: ETag, Last-Modified` 使两个头对跨域前端可读；路径解析必须阻止越权访问（目录穿越防护）；响应统一携带 `Cache-Control: no-cache` 与 `Connection: close`。
 - **FR-7** 依据扩展名映射正确的 MIME 类型（VRM 按 glTF 二进制、VRMA 按应用类 JSON、常见图片格式按各自类型，未知类型按通用二进制流）。
 - **FR-8** 前端约定：以 WebSocket 连接地址的主机名加 HTTP 文件端口拼出 HTTP 基址后拉取 URL。需在文档层面明确 HTTPS 混合内容限制：通过 HTTPS 打开的前端页面无法请求后端的明文 `http://` / `ws://` 地址（浏览器直接拦截且无提示，`localhost` 豁免），因此后端保持明文、前端需要 HTTPS 时，必须在中间部署反向代理：由代理对外提供 `https://` / `wss://`，并把流量转换为明文转发给后端，使前端视角全程加密。
 
