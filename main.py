@@ -232,7 +232,7 @@ class VRMAvatarPlugin(Star):
         event.set_extra(_PENDING_IDLE_KEY, name)
         return f"已切换待机动画：{name}。"
 
-    @filter.on_decorating_result()
+    @filter.on_decorating_result(priority=-100)
     async def on_decorating_result(self, event: AstrMessageEvent):
         # The raw reply is decoupled from performance control: the chat
         # result chain is left untouched, and only the avatar client
