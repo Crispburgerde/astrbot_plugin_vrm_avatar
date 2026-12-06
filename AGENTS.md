@@ -4,6 +4,10 @@
 
 如需查询 AstrBot 主程序的代码，从本仓库向上找到 AstrBot 项目本体的根目录。
 
+本项目和上层的 AstrBot 项目共享一个 uv 环境，可以使用 uv 进行环境管理和测试。
+
+受限沙箱会话中 uv 的默认缓存目录可能不可写：运行 uv 前设置 `$env:UV_CACHE_DIR = "$PWD\.uvcache"`（已加入 `.gitignore`）。
+
 ## 1. 文档地位
 
 | 文档 | 地位 | 读者 |

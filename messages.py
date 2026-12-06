@@ -95,16 +95,17 @@ async def build_performance_message(
     tts_provider_id: str,
     performances: list[Performance],
     alignment_config: dict[str, Any],
-    tts_strip_emotion_tags: bool = False,
+    tts_insert_emotion_tags: bool = False,
 ) -> PerformanceMessage:
     """Synthesize ONE shared TTS clip, align it, and wrap the performances
     for the wire.
 
     The full reply is synthesized as a single clip: the segment texts are
-    joined with their emotion tags inline (``[emotion]``), which Fish Audio
-    TTS interprets as prosody markers — unless ``tts_strip_emotion_tags``
-    is set, in which case the tags are removed so TTS models that do not
-    understand them neither speak nor choke on them. The clip is then
+    joined plainly. When ``tts_insert_emotion_tags`` is enabled, each
+    segment is prefixed with its inline ``[emotion]`` tag, which TTS models
+    such as Fish Audio interpret as prosody markers; when disabled (the
+    default), the tags are omitted so TTS models that do not understand
+    them neither speak nor choke on them. The clip is then
     handed to :func:`alignment.align_performances`, which fills each
     performance's ``start``/``end`` window inside the clip (with a
     proportional-estimate fallback when the forced-alignment service is
@@ -118,16 +119,16 @@ async def build_performance_message(
         tts_provider_id: The configured TTS provider id.
         performances: The parsed performances, in playback order.
         alignment_config: The plugin's ``forced_alignment`` config section.
-        tts_strip_emotion_tags: Remove the ``[emotion]`` markers from the
-            text sent to TTS (for TTS models without tag support).
+        tts_insert_emotion_tags: Keep the inline ``[emotion]`` markers in the
+            text sent to TTS (for TTS models with tag support).
 
     Returns:
         The wire-ready performance message.
     """
-    if tts_strip_emotion_tags:
-        dialogue = "\n".join(item.text for item in performances)
-    else:
+    if tts_insert_emotion_tags:
         dialogue = "\n".join(f"[{item.emotion}]{item.text}" for item in performances)
+    else:
+        dialogue = "\n".join(item.text for item in performances)
     audio_result = await get_tts_audio(context, tts_provider_id, dialogue)
     if audio_result:
         mark_stage("tts_done")

@@ -330,7 +330,7 @@ class VRMAvatarPlugin(Star):
             self.config.get("tts_provider_id", ""),
             performances,
             self.config.get("forced_alignment", {}),
-            self.config.get("tts_strip_emotion_tags", False),
+            self.config.get("tts_insert_emotion_tags", False),
         )
         try:
             await self.ws_server.send_message(message_data)
