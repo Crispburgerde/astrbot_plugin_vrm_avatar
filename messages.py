@@ -13,6 +13,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .alignment import align_performances
 from .performance import Performance
+from .stage_timing import mark_stage
 from .tts import get_tts_audio
 from .wire_types import FilePayload
 
@@ -129,13 +130,16 @@ async def build_performance_message(
         dialogue = "\n".join(f"[{item.emotion}]{item.text}" for item in performances)
     audio_result = await get_tts_audio(context, tts_provider_id, dialogue)
     if audio_result:
+        mark_stage("tts_done")
         filename, audio_base64, audio_path = audio_result
         await align_performances(performances, audio_path, alignment_config)
+        mark_stage("alignment_done")
         message = PerformanceMessage(
             performances=performances,
             audio=FilePayload(filename=filename, data=audio_base64),
         )
     else:
+        mark_stage("tts_failed")
         message = PerformanceMessage(performances=performances)
     logger.info(f"[Performance] {performances}")
     return message

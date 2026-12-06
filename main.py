@@ -10,6 +10,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, register
+from astrbot.core.agent.message import TextPart
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.message_session import MessageSession
@@ -27,9 +28,17 @@ from .messages import (
 )
 from .performance import Performance, match_allowed_name, parse_tagged_text
 from .prompts import (
+    INTERACTION_PREFIX,
     build_director_prompt,
     build_director_user_prompt,
     build_idle_prompt,
+    build_interaction_identity_prompt,
+)
+from .stage_timing import (
+    StageTimer,
+    activate_stage_timer,
+    deactivate_stage_timer,
+    mark_stage,
 )
 from .websocket_server import WebSocketServer
 from .wire_types import PART_LABELS, InteractionMessage, InteractionRejectedMessage
@@ -40,6 +49,13 @@ PLUGIN_NAME = "astrbot_plugin_vrm_avatar"
 # tool until the reply's performance is ready to be pushed (see
 # ``VRMAvatarPlugin.on_decorating_result``).
 _PENDING_IDLE_KEY = "vrm_avatar_pending_idle"
+
+# Event-extras key carrying the pipeline run's StageTimer. The run starts
+# either at interaction arrival (WebSocket receive loop) or at the LLM
+# request stage (chat replies), and the timer is finished — summary
+# logged, contextvar activated for deep stage marks — in
+# ``on_decorating_result``.
+_TIMING_KEY = "vrm_avatar_stage_timing"
 
 # An accepted interaction locks ALL further interactions until the reply's
 # ``performance`` broadcast clears the lock, mirroring the client-side rule.
@@ -171,9 +187,28 @@ class VRMAvatarPlugin(Star):
         # tool usage is still taught via the system prompt. The system
         # prompt is rebuilt from the persona on every request, so appending
         # here will not duplicate across turns.
+        timer = event.get_extra(_TIMING_KEY)
+        if not isinstance(timer, StageTimer):
+            timer = StageTimer("chat")
+            event.set_extra(_TIMING_KEY, timer)
+        # Reaching here means the event was dequeued and the request is
+        # being built: for interactions this measures the event-queue wait
+        # plus persona/history assembly, before the main LLM call itself.
+        timer.mark("llm_request")
         idle_names = _derive_idle_names(self.config.get("vrma_animations", []))
         if idle_names:
             req.system_prompt += "\n\n" + build_idle_prompt(idle_names)
+        # Identity declaration for interaction events (see SPEC FR-27a):
+        # platforms like QQ official never supply real nicknames, so the
+        # plugin tells the model directly that [互动] messages come from
+        # the master. It goes into the CURRENT TURN's user-side content —
+        # the system prompt stays byte-identical across all requests so
+        # provider prompt prefix caching is preserved. Chat requests are
+        # untouched.
+        if isinstance(event, VRMAvatarInteractionEvent):
+            req.extra_user_content_parts.append(
+                TextPart(text=build_interaction_identity_prompt()).mark_as_temp()
+            )
 
     @filter.llm_tool(name="set_idle")
     async def set_idle(self, event: AstrMessageEvent, idle_name: str):
@@ -216,44 +251,60 @@ class VRMAvatarPlugin(Star):
                     text += comp.text
         text = text.strip()
 
-        # Interaction events are synthetic: their platform ``send`` is a
-        # no-op, so without this forward the reply text would only reach
-        # the avatar client. Forward the raw reply to the session bound
-        # in ``interaction.session`` so users chatting there also see
-        # what the avatar said. Normal chat replies are skipped: their
-        # platform already delivers the result chain itself. Whether the
-        # forward is real-time depends on the platform (persistent
-        # connections: yes; webchat: only during an active stream,
-        # otherwise persisted to message history).
-        if text and isinstance(event, VRMAvatarInteractionEvent):
-            try:
-                await self.context.send_message(
-                    str(event.session), MessageChain(chain=[Plain(text)])
-                )
-            except Exception as e:
-                logger.warning(
-                    f"[Interaction] failed to forward reply to bound session: {e}"
-                )
+        # Stage timing: the run's timer was started either at interaction
+        # arrival or at the LLM request stage; reaching here means the main
+        # LLM reply is complete. The timer is activated as the task's
+        # current timer for the performance build so deep helpers (TTS,
+        # alignment) can mark milestones, and its summary is logged whether
+        # the build completes, degrades, or aborts early.
+        timer = event.get_extra(_TIMING_KEY)
+        if not isinstance(timer, StageTimer):
+            timer = StageTimer("reply")
+            event.set_extra(_TIMING_KEY, timer)
+        timer.mark("reply_ready")
+        token = activate_stage_timer(timer)
+        try:
+            # Interaction events are synthetic: their platform ``send`` is a
+            # no-op, so without this forward the reply text would only reach
+            # the avatar client. Forward the raw reply to the session bound
+            # in ``interaction.session`` so users chatting there also see
+            # what the avatar said. Normal chat replies are skipped: their
+            # platform already delivers the result chain itself. Whether the
+            # forward is real-time depends on the platform (persistent
+            # connections: yes; webchat: only during an active stream,
+            # otherwise persisted to message history).
+            if text and isinstance(event, VRMAvatarInteractionEvent):
+                try:
+                    await self.context.send_message(
+                        str(event.session), MessageChain(chain=[Plain(text)])
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"[Interaction] failed to forward reply to bound session: {e}"
+                    )
 
-        if not text and not pending_idle:
-            return
-        if self.ws_server.client_count == 0:
+            if not text and not pending_idle:
+                return
+            if self.ws_server.client_count == 0:
+                if pending_idle:
+                    logger.info(
+                        f"[Performance] idle {pending_idle} dropped: no avatar client online"
+                    )
+                return
+
             if pending_idle:
-                logger.info(
-                    f"[Performance] idle {pending_idle} dropped: no avatar client online"
-                )
-            return
+                try:
+                    await self.ws_server.send_message(SetIdleMessage(name=pending_idle))
+                except Exception as e:
+                    logger.warning(f"[Failed to send idle switch]: {e}")
+                else:
+                    logger.info(f"[Performance] idle: {pending_idle}")
 
-        if pending_idle:
-            try:
-                await self.ws_server.send_message(SetIdleMessage(name=pending_idle))
-            except Exception as e:
-                logger.warning(f"[Failed to send idle switch]: {e}")
-            else:
-                logger.info(f"[Performance] idle: {pending_idle}")
-
-        if text:
-            await self._perform_and_send(event.message_str or "", text)
+            if text:
+                await self._perform_and_send(event.message_str or "", text)
+        finally:
+            deactivate_stage_timer(token)
+            timer.log_summary()
 
     async def _perform_and_send(self, user_message: str, text: str) -> None:
         """Direct a raw reply into performances and push them to clients.
@@ -286,6 +337,7 @@ class VRMAvatarPlugin(Star):
         except Exception as e:
             logger.warning(f"[Failed to send performance data]: {e}")
             return
+        mark_stage("broadcast_done")
         # The reply landed: any in-flight interaction can be considered
         # answered, so release the interaction lock (the client resumes
         # sending interactions on receiving this same broadcast).
@@ -337,11 +389,12 @@ class VRMAvatarPlugin(Star):
             else:
                 performances = parse_tagged_text((resp.completion_text or "").strip())
                 if performances:
+                    mark_stage("director_done")
                     return performances
                 logger.warning(
                     "[Performance] director output unparsable, using whole text as one beat"
                 )
-
+        mark_stage("director_fallback")
         # Fallback: the whole reply becomes a single dialogue beat.
         return [Performance(text=text.strip())]
 
@@ -420,6 +473,12 @@ class VRMAvatarPlugin(Star):
         self._interaction_locked_at = now
 
         logger.info(f"[Interaction] gesture={message.gesture} part={part} text={text}")
+        # Stage timing starts here: the timer rides the synthetic event
+        # through the pipeline and is finished in on_decorating_result,
+        # so the log line at the end of the run covers everything from
+        # this WebSocket receive to the performance broadcast.
+        timer = StageTimer(f"interaction/{message.gesture}/{part}")
+        timer.mark("received")
         # The interaction becomes a regular pipeline event: full persona,
         # conversation history, tools, and other plugins' LLM injections
         # apply, and the reply's performance is pushed by the plugin's own
@@ -429,12 +488,14 @@ class VRMAvatarPlugin(Star):
         # drifts, and leaves room for a symmetric "[聊天]" marker when a
         # client text-input feature arrives.
         event = VRMAvatarInteractionEvent(
-            text=f"[互动] {text}",
+            text=f"{INTERACTION_PREFIX} {text}",
             session=_parse_bound_session(
                 self.config.get("interaction", {}).get("session", "")
             ),
         )
+        event.set_extra(_TIMING_KEY, timer)
         self.context.get_event_queue().put_nowait(event)
+        timer.mark("enqueued")
 
     async def _reject_interaction(
         self, reason: Literal["disabled", "invalid"], client_id: str | None

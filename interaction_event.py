@@ -13,6 +13,8 @@ from astrbot.core.platform import (
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_session import MessageSession
 
+from .prompts import INTERACTION_SENDER_NICKNAME
+
 
 @final
 class VRMAvatarInteractionEvent(AstrMessageEvent):
@@ -40,8 +42,14 @@ class VRMAvatarInteractionEvent(AstrMessageEvent):
         message = AstrBotMessage()
         message.type = session.message_type
         message.self_id = session.platform_id
+        # The nickname is a fixed master identity (see SPEC FR-27a): QQ
+        # official and other anonymous platforms never supply a real
+        # nickname, so the plugin declares the sender itself. The user_id
+        # stays the bound session's id, matching the master's real
+        # messages in the same session, so the core identifier injection
+        # can associate both.
         message.sender = MessageMember(
-            user_id=session.session_id, nickname="VRM Avatar"
+            user_id=session.session_id, nickname=INTERACTION_SENDER_NICKNAME
         )
         message.session_id = session.session_id
         message.message_id = f"vrm_interaction_{id(message)}"

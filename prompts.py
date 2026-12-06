@@ -84,3 +84,31 @@ def build_idle_prompt(idle: list[str]) -> str:
         The formatted prompt fragment.
     """
     return IDLE_PROMPT_TEMPLATE.format(idle=_join_names(idle, ""))
+
+
+# Prefix prepended to every synthetic interaction message text (see SPEC
+# FR-27). Shared with the identity prompt below so the wording stays
+# consistent.
+INTERACTION_PREFIX = "[互动]"
+
+# Fixed sender nickname for the synthetic interaction event (see SPEC
+# FR-27a): anonymous platforms (e.g. QQ official) never supply a real
+# nickname, so the plugin declares the master identity itself.
+INTERACTION_SENDER_NICKNAME = "主人（虚拟形象客户端）"
+
+INTERACTION_IDENTITY_PROMPT_TEMPLATE = (
+    "{prefix} 消息的发出方是主人在虚拟形象客户端上做出的互动操作，"
+    "发送者就是挂靠会话中与你对话的主人本人（User ID 与主人一致）。"
+    "请把它当作主人亲自发起的动作来回应。"
+)
+
+
+def build_interaction_identity_prompt() -> str:
+    """Build the per-turn identity declaration appended to the user-side
+    content of interaction requests (see SPEC FR-27a).
+
+    Returns:
+        The formatted declaration text. Consumers mark it as temp so it
+        is never persisted into the conversation history.
+    """
+    return INTERACTION_IDENTITY_PROMPT_TEMPLATE.format(prefix=INTERACTION_PREFIX)

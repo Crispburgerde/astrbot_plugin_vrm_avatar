@@ -20,6 +20,7 @@ from astrbot.api import logger
 from astrbot.core.utils.media_utils import ensure_wav, get_media_duration
 
 from .performance import Performance
+from .stage_timing import mark_stage
 
 
 class WordAlignment(BaseModel):
@@ -288,6 +289,7 @@ async def align_performances(
     """
     text = "\n".join(item.text for item in performances)
     words = await align_audio_text(audio_path, text, alignment_config)
+    mark_stage("fa_done" if words else "fa_failed")
     if words:
         apply_word_alignments(performances, words)
     # Backend-side fallback: when alignment is unavailable or incomplete,
